@@ -1,0 +1,350 @@
+# LIFX Tile, one image for every tile of a chain. READ devices/tile/README.md FIRST:
+# a tile has no accessible serial port. Needs secrets.yaml (see secrets.example.yaml).
+esphome:
+  name: lifx-tile
+  min_version: 2026.12.0
+  name_add_mac_suffix: true   # lifx-tile-a1b2c3
+  platformio_options:
+    board_build.flash_mode: dio
+  on_boot:
+    priority: -100
+    then:
+      # tap and motion settings of the MSA301
+      - lambda: |-
+          id(accel).write_byte(0x2B, 4);
+          id(accel).write_byte(0x2A, 0b10000100);
+          id(accel).write_byte(0x27, 0);
+          id(accel).write_byte(0x21, 0x0D);
+          id(accel).write_byte(0x19, 0x04);
+      # sign of life, 5 s
+      - light.turn_on:
+          id: tile
+          brightness: 30%
+          red: 100%
+          green: 71%
+          blue: 42%
+      - lambda: id(start_light) = id(tile).remote_values;
+      - delay: 5s
+      # unless changed meanwhile
+      - if:
+          condition:
+            lambda: return id(tile).get_current_effect_index() == 0 && id(tile).remote_values == id(start_light);
+          then:
+            - light.control:
+                id: tile
+                state: false
+                red: 100%
+                green: 100%
+                blue: 100%
+
+globals:
+  - id: start_light
+    type: light::LightColorValues
+
+# Leave this section as it is.
+esp32:
+  board: esp32dev
+  flash_size: 2MB
+  partitions: partitions.csv
+  framework:
+    type: esp-idf
+    advanced:
+      # ENABLE for a debug build
+      assertion_level: SILENT
+    sdkconfig_options:
+      CONFIG_ESP_ERR_TO_NAME_LOOKUP: "n"
+
+# Without a checkout: github://dondch/esphome-lifx
+external_components:
+  - source: { type: local, path: ../../components }
+
+# A new build runs on trial until it is kept.
+tile_guard:
+  keep:
+    name: "Keep this firmware"
+  go_previous:
+    name: "Back to previous firmware"
+  status:
+    name: "Guard status"
+  auto_keep: 5min                    # of unbroken network
+  erase_data_when_replaced: true
+  lock_map:
+    name: "Read flash lock map"
+  locks:
+    name: "Flash locks"
+
+# An update replaces the image in the other slot.
+ota:
+  - platform: esphome
+    # The API key also allows updates.
+    password: !secret ota_password
+
+# Would not start the radio. The boot guard is the fallback.
+safe_mode:
+  disabled: true
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s      # never
+  # started by tile_chain
+  enable_on_boot: false
+  ap:
+    password: !secret ap_password
+    ap_timeout: 1min
+
+# Open to the network. Add auth: if needed.
+web_server:
+  port: 80
+
+button:
+  - platform: restart
+    name: "Restart"
+
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s      # never: a restart ends a trial
+  # Opens the flash backup for ten minutes.
+  actions:
+    - action: allow_flash_backup
+      then:
+        - lambda: id(backup).allow();
+
+e131:
+
+wled:
+
+light:
+  - platform: tile_led
+    name: "Tile"
+    id: tile
+    power_budget: 1150       # do not raise
+    white_temperature: 6500
+    tiles: 3                 # 1 to 5
+    chain_id: chain
+    accel_x: accel_x
+    accel_y: accel_y
+    up_axis: "-x"
+    cw_axis: "+y"            # a quarter turn clockwise
+    rotation:                # Auto or fixed
+      - name: "Tile 0 rotation"
+      - name: "Tile 1 rotation"
+      - name: "Tile 2 rotation"
+    rotation_status:
+      name: "Tile rotation"
+    gamma_correct: 1.0       # the driver has its own curve
+    restore_mode: ALWAYS_OFF
+    effects:
+      - addressable_rainbow:
+      - addressable_color_wipe:
+      - addressable_scan:
+      - addressable_twinkle:
+      - addressable_fireworks:
+      - addressable_lambda:
+          name: "Flame"
+          update_interval: 45ms
+          lambda: |-
+            const int SIDE = 8, PER_TILE = SIDE * SIDE, MAX_TILES = 5;
+            static uint8_t heat[MAX_TILES * PER_TILE];
+            int tiles = std::min((int) it.size() / PER_TILE, MAX_TILES);
+            for (int t = 0; t < tiles; t++) {
+              for (int x = 0; x < SIDE; x++) {
+                uint8_t *h = heat + t * PER_TILE + x * SIDE;   // h[0] = bottom
+                for (int y = 0; y < SIDE; y++) {               // cool
+                  int cooling = random_uint32() % 38;
+                  h[y] = h[y] > cooling ? h[y] - cooling : 0;
+                }
+                for (int y = SIDE - 1; y >= 2; y--)            // rise
+                  h[y] = (h[y - 1] + 2 * h[y - 2]) / 3;
+                if (random_uint32() % 100 < 60) {              // spark
+                  int y = random_uint32() % 2;
+                  h[y] = std::min(h[y] + 150 + (int) (random_uint32() % 100), 255);
+                }
+                for (int y = 0; y < SIDE; y++) {               // black, red, yellow, white
+                  int v = h[y];
+                  int r = std::min(v * 3, 255);
+                  int g = v > 170 ? 255 : v > 85 ? (v - 85) * 3 : 0;
+                  int b = v > 170 ? v - 170 : 0;
+                  it[t * PER_TILE + (SIDE - 1 - y) * SIDE + x] = Color(r, g, b);
+                }
+              }
+            }
+      - addressable_lambda:
+          name: "Morph"
+          update_interval: 50ms
+          lambda: |-
+            const int SIDE = 8, PER_TILE = SIDE * SIDE;
+            // 40 pi: whole turns for all three waves
+            const float PHASE_WRAP = 125.6637f;
+            // smaller than sinf(); for x > -400
+            auto sine = [](float x) -> float {
+              float turns = x * 0.15915494f + 64.0f;
+              float u = 1.0f - 2.0f * (turns - (int) turns);
+              float p = 4.0f * u * (1.0f - fabsf(u));
+              return p + 0.225f * (p * fabsf(p) - p);
+            };
+            static float phase = 0, hue = 0;
+            phase += 0.035f;
+            if (phase >= PHASE_WRAP)
+              phase -= PHASE_WRAP;
+            hue += 0.315f;
+            if (hue >= 256.0f)
+              hue -= 256.0f;
+            int tiles = it.size() / PER_TILE;
+            for (int t = 0; t < tiles; t++) {
+              for (int y = 0; y < SIDE; y++) {
+                for (int x = 0; x < SIDE; x++) {
+                  float wall_x = t * SIDE + x;
+                  float v = sine(wall_x * 0.33f + phase) + sine(y * 0.41f - phase * 0.7f) +
+                            sine((wall_x + y) * 0.23f + phase * 0.45f);
+                  it[t * PER_TILE + y * SIDE + x] = ESPHSVColor((uint8_t) (int) (v * 42.0f + hue + 256.0f), 255, 255);
+                }
+              }
+            }
+      - e131:
+          universe: 1
+          channels: RGB
+      - wled:
+
+i2c:
+  - id: bus_sensors
+    sda: GPIO33
+    scl: GPIO32
+    frequency: 400kHz
+    scan: false
+  - id: bus_eeprom           # read only
+    sda: GPIO4
+    scl:
+      number: GPIO0
+      ignore_strapping_warning: true
+    frequency: 400kHz
+    scan: false
+
+tile_eeprom:
+  id: settings_eeprom
+  i2c_id: bus_eeprom
+  address: 0x50
+  size: 16384
+
+tile_backup:
+  id: backup
+  eeprom_id: settings_eeprom
+
+msa3xx:
+  id: accel
+  i2c_id: bus_sensors
+  type: MSA301
+  address: 0x26
+  range: 4G
+  update_interval: 100ms
+
+sensor:
+  - platform: msa3xx
+    acceleration_x:
+      name: "Acceleration X"
+      id: accel_x
+      filters: [throttle: 5s]
+    acceleration_y:
+      name: "Acceleration Y"
+      id: accel_y
+      filters: [throttle: 5s]
+    acceleration_z:
+      name: "Acceleration Z"
+      filters: [throttle: 5s]
+
+# 1 = hard knock, 10 = light touch; for the whole chain
+number:
+  - platform: template
+    name: "Tap sensitivity"
+    id: tap_sensitivity
+    min_value: 1
+    max_value: 10
+    step: 1
+    initial_value: 7
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          // steps of 7.81 mg
+          static const uint8_t THRESHOLD[10] = {230, 160, 110, 76, 52, 36, 24, 16, 10, 6};
+          const int DEFAULT_SENSITIVITY = 7;
+          static int applied = -1;
+          int sensitivity = (int) id(tap_sensitivity).state;
+          if (sensitivity < 1 || sensitivity > 10)
+            sensitivity = DEFAULT_SENSITIVITY;
+          int own = THRESHOLD[sensitivity - 1];
+          if (id(chain).is_master())
+            id(chain).set_tap_threshold(own);
+          // set by the master
+          int wanted = id(chain).tap_threshold() != 0 ? id(chain).tap_threshold() : own;
+          if (wanted != applied && id(accel).write_byte(0x28, wanted)) {
+            applied = wanted;
+            ESP_LOGD("tap", "motion threshold register set to %d", wanted);
+          }
+
+binary_sensor:
+  # Tap, by interrupt.
+  - platform: gpio
+    id: accel_int
+    internal: true
+    pin:
+      number: GPIO35
+      mode: INPUT
+    on_press:
+      - lambda: |-
+          const uint32_t MIN_GAP_MS = 120;
+          static uint32_t last = 0;
+          if (millis() - last > MIN_GAP_MS) {
+            last = millis();
+            id(chain).tap(false);
+          }
+  - platform: msa3xx
+    double_tap:
+      name: "Double tap"
+      on_press:
+        - lambda: id(chain).tap(true);
+
+tile_id:
+  id: id_lines
+  pins: [26, 27]
+  status:
+    name: "Chain role"
+
+tile_chain:
+  id: chain
+  id_lines: id_lines
+  tx_pin: 8
+  rx_pin: 34
+  dir_pin: 25
+  # used on a master
+  followers:
+    name: "Chain tiles"
+  discover:
+    name: "Chain discover"
+  restart_followers:
+    name: "Chain restart tiles"
+  update_followers:
+    name: "Chain update tiles"
+  # off: only the master stays on Wi-Fi
+  followers_wifi:
+    name: "Wi-Fi on chained tiles"
+  followers_guard:
+    name: "Chain tiles guard"
+  followers_go_previous:
+    name: "Chain tiles: back to previous firmware"
+  # 0 = this tile; sent as event esphome.tile_tap
+  last_tap:
+    name: "Last tap"
+  on_tap:
+    - homeassistant.event:
+        event: esphome.tile_tap
+        data:
+          tile: !lambda 'return to_string(tile);'
+          kind: !lambda 'return double_tap ? "double" : "single";'
