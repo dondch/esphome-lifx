@@ -5,6 +5,13 @@ for the whole chain. The other tiles follow it over the cable. All tiles run the
 
 Works: light and effects, automatic rotation, taps, updates over Wi-Fi and over the cable.
 
+The master's web page, `http://<address>/`, sets the colour of all tiles or a single one, starts effects and
+stores how the tiles hang. It expects the light to be called "Tile". An older configuration needs
+`tile_layout:` and the light effect `tile_colours:` for it.
+
+All other buttons and settings, such as "Keep this firmware", are on ESPHome's own page, behind
+"All settings" (`/?settings=1`).
+
 Not supported: HomeKit, the LIFX app, more than five tiles in a chain.
 
 ## Updating

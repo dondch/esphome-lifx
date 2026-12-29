@@ -29,6 +29,8 @@ class TileLedLight final : public light::AddressableLight {
   void set_power_budget(float budget) { this->budget_ = budget; }
   void set_white_temperature(int kelvin) { this->kelvin_ = kelvin; }
   void set_tiles(int n) { this->tiles_ = n; }
+  int tiles() const { return this->tiles_; }
+  bool driven() const { return this->driven_; }
   void set_chain(tile_chain::TileChain *c) { this->chain_ = c; }
   void set_accel(sensor::Sensor *x, sensor::Sensor *y, int up_axis, int cw_axis) {
     this->ax_ = x;
@@ -40,8 +42,21 @@ class TileLedLight final : public light::AddressableLight {
   void set_rotation_status(text_sensor::TextSensor *s) { this->rot_status_ = s; }
   // 0 = Auto, 1..4 = 0 / 90 / 180 / 270 clockwise
   void set_rotation(int t, uint8_t setting);
+  // A still effect: a flash or fade may take over the pixels, and the effect takes them back.
+  void set_still(bool still) { this->still_ = still; }
+  std::unique_ptr<light::LightTransformer> create_default_transition() override;
+  // Length of the newest fade; the two halves of a flash have the flash transition length.
+  uint32_t fade_ms() const { return this->fade_ms_; }
+  // Dots in chain order, one on the master, in place of the picture.
+  void show_numbers(uint32_t ms);
 
  protected:
+  class Fade final : public light::AddressableLightTransformer {
+   public:
+    using AddressableLightTransformer::AddressableLightTransformer;
+    void start() override;
+  };
+
   static constexpr int SIDE = 8;
   static constexpr int TILE_PIXELS = SIDE * SIDE;
   static constexpr int MAX_TILES = 5;
@@ -54,6 +69,7 @@ class TileLedLight final : public light::AddressableLight {
   void show_raw_(const uint8_t *rgb);
   // Tap answer.
   void pulse_(uint8_t r, uint8_t g, uint8_t b, uint32_t ms);
+  static void draw_number_(int t, uint8_t *out);
   // up: quarter turns clockwise, 0-3
   static void turn_tile_(const uint8_t *src, uint8_t *out, uint8_t up);
   uint8_t turn_(int t) const { return this->rot_set_[t] ? this->rot_set_[t] - 1 : this->auto_up_[t]; }
@@ -63,6 +79,10 @@ class TileLedLight final : public light::AddressableLight {
   int kelvin_{6500};
   bool ready_{false};
   uint32_t pulse_until_{0};                         // 0 = no pulse
+  bool still_{false};
+  uint32_t fade_ms_{0};
+  bool numbers_{false};
+  uint32_t numbers_until_{0};
 
   int tiles_{1};
   tile_chain::TileChain *chain_{nullptr};

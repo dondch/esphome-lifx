@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tiles</title>
+<style>
+body{font:16px system-ui;margin:0 auto;padding:16px;max-width:440px;background:#111;color:#eee}
+h2{font-size:14px;font-weight:400;color:#aaa;margin:18px 0 8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.line{flex-wrap:nowrap}
+#wall{position:relative;height:320px;margin:14px 0 10px;background:#1c1c1c;border-radius:12px;overflow:hidden}
+.tile{position:absolute;box-sizing:border-box;min-height:0;padding:0;background:#000;border:1px solid #444;border-radius:6px;overflow:hidden}
+.tile>*{display:block;width:100%;height:100%}
+.tile[aria-pressed=true]{outline:3px solid #fff;outline-offset:1px;z-index:1}
+.arranging #wall,.arranging .tile{touch-action:none;cursor:grab}
+.arranging .normal,.normal~.arrange,.tile svg,.arranging canvas{display:none}
+.arranging .arrange,.arranging .tile svg{display:block}
+button,select{font:inherit;min-height:44px;padding:0 14px;border:1px solid #555;border-radius:8px;background:#222;color:#eee}
+button[aria-pressed=true]{border-color:#fff;background:#3a3a3a}
+input[type=range]{flex:1;min-width:0;height:44px;margin:0;accent-color:#ddd}
+.dot{width:54px;min-height:62px;padding:0;border:0;background:none;font-size:12px;color:#bbb;text-align:center}
+.dot i,.dot input{display:block;box-sizing:border-box;width:40px;height:40px;margin:0 auto 4px;padding:0;border:1px solid #666;border-radius:50%}
+.dot input{background:none;overflow:hidden}
+::-webkit-color-swatch-wrapper{padding:0}
+::-webkit-color-swatch{border:0}
+.mood{flex:1 1 28%;padding:6px;font-size:14px}
+.mood i{display:block;height:20px;margin-bottom:4px;border-radius:4px}
+output{min-width:56px;text-align:right}
+#note{min-height:20px;margin:0;flex:1}
+a{color:#aaa}
+</style>
+<main inert>
+<div class="row line normal"><button id="power">On</button><input id="level" type="range" min="1" max="100" aria-label="Brightness"><output id="percent"></output></div>
+<div id="wall"></div>
+<div class="row line"><p id="note" aria-live="polite">Loading</p><button id="all" class="normal">All tiles</button></div>
+<div class="normal">
+<h2>Colour</h2><div class="row" id="dots" style="gap:4px"></div>
+<label class="row line">White <input id="white" type="range" min="0" max="8" value="2" aria-valuetext="3000 K"><output id="kelvin">3000 K</output></label>
+<h2>Moods</h2><div class="row" id="moods"></div>
+<h2>Effects</h2><div class="row" id="effects"></div>
+<p><button id="arrange">Arrange tiles</button></p>
+</div>
+<div class="arrange">
+<div class="row" style="margin-top:12px"><button data-shape="row">Row</button><button data-shape="column">Column</button><button data-shape="L">L shape</button>
+<label>Gap <select id="gap"><option>0<option>1<option>2<option>3<option>4</select></label></div>
+<p class="row"><button id="save">Save</button><button id="cancel">Cancel</button></p>
+</div>
+</main>
+<a href="/?settings=1">All settings</a>
+<script>
+const LIGHT = '/light/Tile', SIDE = 8, MAX = 120, $ = id => document.getElementById(id), wall = $('wall'), gap = $('gap')
+const pressed = (e, on) => e.setAttribute('aria-pressed', on)
+const say = t => { if ($('note').textContent != t) $('note').textContent = t }
+
+// LED colours are linear and equal parts give white; screen colours are not
+const MIX = [.512, 1, .436]
+const top1 = (c, peak) => { const m = Math.max(...c); return m ? c.map(x => Math.round(x / m * peak)) : [0, 0, 0] }
+function toLed(hex) {
+  const c = bytes(hex), l = c.map(x => (x / 255) ** 2.2), m = Math.min(...l)
+  return top1(l.map((x, i) => (x - m) * MIX[i] + m), Math.max(...c))
+}
+function toScreen(c) {
+  const m = Math.min(...c)
+  return `rgb(${top1(top1(c.map((x, i) => (x - m) / MIX[i] + m), 1e4).map(x => x ** (1 / 2.2)), Math.max(...c))})`
+}
+const bytes = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16))
+const hex = c => c.map(x => x.toString(16).padStart(2, 0)).join('')
+
+const COLOURS = {White: '#ffffff', Red: '#ff2020', Orange: '#ff7a1a', Yellow: '#ffd200', Green: '#20d050', Teal: '#10c8b8',
+  Sky: '#4ab4ff', Blue: '#2050ff', Purple: '#9a3cff', Pink: '#ff4fb0'}
+const WHITES = [[2500, 255, 140, 15], [2700, 255, 153, 24], [3000, 255, 173, 35], [3500, 255, 218, 75], [4000, 255, 232, 115],
+  [4500, 255, 249, 160], [5500, 255, 252, 207], [6500, 255, 255, 255], [9000, 209, 251, 255]]
+const MOODS = {
+  Sunset: ['#ff3a20', '#ff7a1a', '#a03cff', '#ff4f6a', '#ffb040'], Ocean: ['#1030c0', '#1080ff', '#20d0c8', '#0050ff', '#40b0ff'],
+  Forest: ['#0a7030', '#30c040', '#c0e040', '#108050', '#80d030'], Candle: ['#ff6a10', '#ff8c20', '#ffad4a', '#ff7a18', '#ff9c30'],
+  Berry: ['#c01060', '#ff4fb0', '#8030ff', '#e02080', '#b060ff'], Dawn: ['#ff9a5a', '#ffc0a0', '#90b8ff', '#ffb080', '#c0d0ff']}
+const HIDDEN = ['None', 'WLED', 'E1.31']  // no buttons for these
+
+// now: on, b brightness, e effect, s number of "Tile colours", l last effect, t a colour per tile was last,
+// c LED colour per tile, k the stored tile colours, p pixels of an effect
+let now, names = [], tiles = [], saved, chosen = -1, arranging = false, trouble = ''
+
+// one request at a time; a newer value replaces a waiting one of its kind
+const waiting = []
+let busy = false, quiet = 0, timer
+const ask = (url, how) => fetch(url, {signal: AbortSignal.timeout?.(5000), ...how})
+const get = async url => (await ask(url)).json()
+async function post(url, data) {
+  const r = await ask(url, {method: 'POST', body: new URLSearchParams(data)})
+  if (!r.ok) throw r.status
+}
+const reason = e => e == 409 ? 'Open this page on the first tile' : e > 0 ? 'Refused: ' + e : 'No answer from the tile'
+async function send(kind, url, data) {
+  const last = waiting[waiting.length - 1]
+  if (last && last[0] == kind) waiting.pop()
+  waiting.push([kind, url, data])
+  draw()
+  if (busy) return
+  busy = true; trouble = ''
+  while (waiting.length) {
+    try { await post(...waiting.shift().slice(1)) } catch (e) { trouble = reason(e) }
+    await new Promise(r => setTimeout(r, 60))
+  }
+  busy = false; quiet = Date.now() + 400
+  look(450)
+}
+const turnOn = (kind, data = {}) => { now.on = 1; send(kind, LIGHT + '/turn_on', data) }
+function powerOn() {
+  now.e = !HIDDEN.includes(names[now.l]) ? now.l : now.t ? now.s : 0
+  turnOn('power', now.e ? {effect: names[now.e]} : {})
+}
+const showTiles = () => { now.on = now.t = 1; now.e = now.s; now.k = now.c; send('colour', '/tile/layout/colours', {colours: now.c.map(hex).join()}) }
+
+const look = ms => { clearTimeout(timer); timer = setTimeout(poll, ms) }
+async function poll() {
+  if (document.hidden) return
+  try {
+    const n = await get('/tile/layout/live')
+    if (!busy && Date.now() > quiet) {
+      for (const i of 'ck') n[i] = n[i].map(c => bytes('#' + c))
+      now = n
+      if (trouble == reason()) trouble = ''
+    }
+  } catch (e) { trouble = reason() }
+  if (!arranging) draw()
+  look(now && now.p && now.e != now.s ? 250 : 2000)
+}
+document.onvisibilitychange = () => look(0)
+
+function paint(c, fast) {
+  if (chosen >= 0) { now.c[chosen] = c; return showTiles() }
+  if (!Math.max(...c)) return
+  c = top1(c, 255)  // the slider sets the brightness
+  now.c = now.c.map(() => c); now.e = now.t = 0; now.on = 1
+  send('colour', '/tile/layout/colour', {colour: hex(c), ...fast && {fast: 1}})
+}
+function play(i) {
+  chosen = -1
+  if (now.e != i) {
+    now.e = i
+    return turnOn('colour', {effect: names[i]})
+  }
+  if (now.t) return showTiles()
+  now.e = 0
+  turnOn('colour', {effect: 'None'})
+}
+
+function status() {
+  if (trouble) return trouble
+  if (now.driven) return reason(409)
+  if (!now.on) return 'Light is off'
+  if (now.e && now.e != now.s) return (names[now.e] || 'An effect') + ' is running'
+  return chosen < 0 ? 'Colours change all tiles' : 'Colours change the marked tile'
+}
+function draw() {
+  if (!now || !wall.children.length) return say(trouble || 'Loading')
+  document.body.className = arranging ? 'arranging' : ''
+  if (now.on) now.l = now.e
+  const steady = !now.e || now.e == now.s, set = now.c.map(hex).join()
+  const w = most(0) - least(0), h = most(1) - least(1)
+  scale = Math.min(12, (wall.clientWidth - 40) / w, 320 / h)
+  const high = arranging ? 360 : h * scale + 28
+  wall.style.height = high + 'px'
+  left = (wall.clientWidth - w * scale) / 2 - least(0) * scale
+  top0 = (high - h * scale) / 2 - least(1) * scale
+  tiles.forEach((t, i) => {
+    const e = wall.children[i], pen = e.firstChild.getContext('2d')
+    place(e, t)
+    pressed(e, !arranging && chosen == i)
+    e.firstChild.style.opacity = now.on ? .35 + .65 * now.b / 255 : 0
+    if (steady || now.p) for (let k = 0; k < 64; k++) {
+      if (steady && k) continue
+      const at = (i * 64 + k) * 3
+      pen.fillStyle = toScreen(steady ? now.c[i] : [0, 1, 2].map(j => parseInt(now.p[at + j], 16) * 17))
+      steady ? pen.fillRect(0, 0, SIDE, SIDE) : pen.fillRect(k % SIDE, k >> 3, 1, 1)
+    }
+  })
+  $('power').textContent = now.on ? 'On' : 'Off'
+  pressed($('power'), !!now.on)
+  $('level').value = Math.round(now.b / 2.55)
+  $('percent').textContent = $('level').value + '%'
+  pressed($('all'), chosen < 0)
+  for (const b of $('moods').children) pressed(b, !!now.on && now.e == now.s && b.leds == set)
+  for (const b of $('effects').children) {
+    const on = now.on && now.e == b.number
+    pressed(b, !!on); b.textContent = (on ? 'Stop ' : '') + names[b.number]
+  }
+  document.querySelector('main').inert = !!now.driven
+  if (!arranging) say(status())
+}
+function button(parent, cls, html, click) {
+  const b = document.createElement('button')
+  b.className = cls; b.innerHTML = html; b.onclick = click
+  $(parent).append(b)
+  return b
+}
+const swatch = (name, colour) => `<i style="background:${colour}"></i>${name}`
+function build() {
+  const warm = WHITES[2].slice(1)
+  button('dots', 'dot', swatch('Warm', toScreen(warm)), () => paint(warm))
+  for (const n in COLOURS) button('dots', 'dot', swatch(n, COLOURS[n]), () => paint(toLed(COLOURS[n])))
+  const any = document.createElement('label')
+  any.className = 'dot'; any.innerHTML = '<input type="color" value="#ff7a1a">Any'
+  any.firstChild.oninput = e => paint(toLed(e.target.value), true)
+  $('dots').append(any)
+  for (const n in MOODS) {
+    const c = tiles.map((_, i) => MOODS[n][i]), part = 100 / c.length
+    const stripes = c.map((x, i) => `${x} ${i * part}% ${(i + 1) * part}%`)
+    button('moods', 'mood', swatch(n, `linear-gradient(90deg,${stripes})`), () => {
+      chosen = -1; now.c = c.map(toLed); showTiles()
+    }).leds = c.map(toLed).map(hex).join()
+  }
+  button('moods', 'mood', 'Last tile colours', () => { chosen = -1; now.c = now.k; now.e = now.s; now.t = 1; turnOn('colour', {effect: names[now.s]}) })
+  names.forEach((n, i) => { if (i != now.s && !HIDDEN.includes(n)) button('effects', '', n, () => play(i)).number = i })
+}
+$('power').onclick = () => {
+  if (!now.on) return powerOn()
+  now.on = 0
+  send('power', LIGHT + '/turn_off', {})
+}
+$('all').onclick = () => { chosen = -1; draw() }
+$('level').oninput = e => {
+  now.b = Math.round(e.target.value * 2.55)
+  if (!now.on) powerOn()
+  turnOn('level', {brightness: now.b, transition: 0})
+}
+$('white').oninput = e => {
+  const [k, ...c] = WHITES[e.target.value]
+  $('kelvin').textContent = k + ' K'
+  e.target.setAttribute('aria-valuetext', k + ' K')
+  paint(c, true)
+}
+
+// arranging: positions in LED pixels
+let shape = '', scale = 1, left = 0, top0 = 0, marks
+const least = i => Math.min(...tiles.map(t => t[i])), most = i => Math.max(...tiles.map(t => t[i])) + SIDE
+function preset(shape, gap) {
+  const step = SIDE + +gap, last = tiles.length - 1
+  return tiles.map((_, i) => shape == 'row' ? [i * step, 0] : shape == 'column' || i < last ? [0, i * step]
+    : [step, Math.max(0, i - 1) * step])
+}
+function changed() { say('Not saved'); draw() }
+function reshape() { tiles = preset(shape, gap.value); changed() }
+function recognise() {
+  shape = ''
+  for (const s of ['L', 'column', 'row']) for (const g of gap.options)
+    if ('' + preset(s, g.value) == '' + tiles) { shape = s; gap.value = g.value }
+}
+function place(e, t) {
+  e.style.width = e.style.height = SIDE * scale + 'px'
+  e.style.left = left + t[0] * scale + 'px'
+  e.style.top = top0 + t[1] * scale + 'px'
+}
+// the same dots light up on the tiles
+const DOTS = ['0000001818000000', '000000c3c3000000', '181800000000c3c3', 'c3c300000000c3c3', 'c3c300181800c3c3']
+const DOT_COLOURS = ['150,150,150', '0,170,0', '170,0,150', '170,125,0', '0,125,190']
+function dots(i) {
+  let d = ''
+  for (let k = 0; k < 64; k++)
+    if (parseInt(DOTS[i].substr(k >> 3 << 1, 2), 16) & 128 >> k % 8) d += `M${k % 8} ${k >> 3}h1v1h-1z`
+  return `<svg viewBox="0 0 8 8"><path d="${d}" fill="rgb(${DOT_COLOURS[i]})"/></svg>`
+}
+const mark = data => post('/tile/layout/numbers', data).catch(e => say(reason(e)))
+function arrange(on) {
+  arranging = on; chosen = -1
+  clearInterval(marks)
+  if (on) { saved = tiles.slice(); recognise(); marks = setInterval(() => document.hidden || mark(), 15000); say('Drag the tiles to match your wall. The same dots are on them now') }
+  mark(on ? {} : {off: 1})
+  draw()
+}
+function add(i) {
+  const e = button('wall', 'tile', '<canvas width="8" height="8"></canvas>' + dots(i), () => {
+    if (!arranging) { chosen = chosen == i ? -1 : i; draw() }
+  })
+  e.setAttribute('aria-label', `Tile ${i + 1}`)
+  e.onpointerdown = d => {
+    if (!arranging || !d.isPrimary) return
+    const [x, y] = tiles[i]
+    e.setPointerCapture(d.pointerId)
+    e.onpointermove = m => {
+      tiles[i] = [x + Math.round((m.clientX - d.clientX) / scale), y + Math.round((m.clientY - d.clientY) / scale)]
+      place(e, tiles[i])
+    }
+    e.onpointerup = e.onpointercancel = () => {
+      e.onpointermove = e.onpointerup = e.onpointercancel = null
+      if (tiles[i][0] != x || tiles[i][1] != y) { shape = ''; changed() }
+    }
+  }
+  e.onkeydown = k => {
+    const d = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[k.key]
+    if (!d || !arranging) return
+    k.preventDefault()
+    tiles[i] = [tiles[i][0] + d[0], tiles[i][1] + d[1]]; shape = ''; changed()
+  }
+}
+document.querySelectorAll('[data-shape]').forEach(b => b.onclick = () => { shape = b.dataset.shape; reshape() })
+gap.onchange = () => shape ? reshape() : say('Choose Row, Column or L shape')
+onresize = draw
+$('arrange').onclick = () => arrange(true)
+$('cancel').onclick = () => { tiles = saved; arrange(false) }
+$('save').onclick = () => {
+  const x = least(0), y = least(1), t = tiles.map(p => [p[0] - x, p[1] - y])
+  if (t.some((a, i) => t.some((b, j) => i < j && Math.abs(a[0] - b[0]) < SIDE && Math.abs(a[1] - b[1]) < SIDE)))
+    return say('Tiles overlap')
+  if (t.flat().some(v => v > MAX)) return say('Too far apart')
+  post('/tile/layout/save', {tiles: t.flat().join()}).then(() => { tiles = t; arrange(false) }, e => say(reason(e)))
+}
+
+async function start() {
+  try {
+    tiles = await get('/tile/layout/tiles')
+    names = (await get(LIGHT + '?detail=all')).effects
+    await poll()
+    if (!now) throw 0
+  } catch (e) { say(reason()); return setTimeout(start, 3000) }
+  if (!wall.children.length) { tiles.forEach((_, i) => add(i)); build() }
+  draw()
+  if (location.pathname != '/' && !now.driven) arrange(true)
+}
+start()
+</script>

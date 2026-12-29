@@ -121,6 +121,39 @@ void TileLedLight::turn_tile_(const uint8_t *src, uint8_t *out, uint8_t up) {
   }
 }
 
+std::unique_ptr<light::LightTransformer> TileLedLight::create_default_transition() {
+  if (this->still_)
+    this->set_effect_active(false);
+  return make_unique<Fade>(*this);
+}
+
+void TileLedLight::Fade::start() {
+  static_cast<TileLedLight &>(this->light_).fade_ms_ = this->length_;
+  light::AddressableLightTransformer::start();
+}
+
+void TileLedLight::show_numbers(uint32_t ms) {
+  this->numbers_ = true;
+  this->numbers_until_ = millis() + ms;
+  this->schedule_show();
+}
+
+// The same pictures are in tile_layout/page.html.
+void TileLedLight::draw_number_(int t, uint8_t *out) {
+  // one byte per row; shapes close together blur
+  static const uint8_t ROWS[MAX_TILES][SIDE] = {{0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00},
+                                                {0x00, 0x00, 0x00, 0xC3, 0xC3, 0x00, 0x00, 0x00},
+                                                {0x18, 0x18, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xC3},
+                                                {0xC3, 0xC3, 0x00, 0x00, 0x00, 0x00, 0xC3, 0xC3},
+                                                {0xC3, 0xC3, 0x00, 0x18, 0x18, 0x00, 0xC3, 0xC3}};
+  static const uint8_t COLOUR[MAX_TILES][3] = {{150, 150, 150}, {0, 170, 0}, {170, 0, 150}, {170, 125, 0}, {0, 125, 190}};
+  for (int i = 0; i < TILE_PIXELS; i++) {
+    bool on = ROWS[t][i / SIDE] & (0x80 >> (i % SIDE));
+    for (int k = 0; k < 3; k++)
+      out[3 * i + k] = on ? COLOUR[t][k] : 0;
+  }
+}
+
 void TileLedLight::set_rotation(int t, uint8_t setting) {
   if (t < 0 || t >= MAX_TILES || setting > MAX_SETTING)
     return;
@@ -152,6 +185,10 @@ void TileLedLight::loop() {
     } else {
       this->schedule_show();
     }
+  }
+  if (this->numbers_ && (int32_t) (now - this->numbers_until_) >= 0) {
+    this->numbers_ = false;
+    this->schedule_show();
   }
   // earlier pictures did not reach the followers
   bool master = this->chain_ != nullptr && this->chain_->is_master();
@@ -213,17 +250,22 @@ void TileLedLight::write_state(light::LightState *state) {
   this->mark_shown_();
   if (this->driven_)
     return;  // the master drives this panel
-  const uint8_t *p = this->internal_accessor_.color_data;
-  uint8_t turned[TILE_PIXELS * 3];
+  uint8_t number[TILE_PIXELS * 3], turned[TILE_PIXELS * 3];
+  auto picture = [&](int t) -> const uint8_t * {
+    if (!this->numbers_)
+      return this->internal_accessor_.color_data + 3 * TILE_PIXELS * t;
+    draw_number_(t, number);
+    return number;
+  };
   if (this->chain_ != nullptr && this->chain_->is_master()) {
     // followers first, then sync
     for (int t = 1; t < this->tiles_; t++) {
-      turn_tile_(p + 3 * TILE_PIXELS * t, turned, this->turn_(t));
+      turn_tile_(picture(t), turned, this->turn_(t));
       this->chain_->send_pixels(t, turned);
     }
     this->chain_->sync();
   }
-  turn_tile_(p, turned, this->turn_(0));
+  turn_tile_(picture(0), turned, this->turn_(0));
   this->show_rgb_(turned);
 }
 

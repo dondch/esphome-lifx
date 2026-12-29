@@ -40,6 +40,7 @@ external_components:
 | `tile_led` | LED panel |
 | `tile_id` | position in the chain |
 | `tile_chain` | pictures, taps and updates over the chain cable |
+| `tile_layout` | web page: colours, effects and the arrangement of the tiles |
 | `tile_backup` | download of flash and EEPROM |
 | `tile_eeprom` | reads the settings EEPROM |
 
